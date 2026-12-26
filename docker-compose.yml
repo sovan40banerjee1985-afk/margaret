@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_USER: margaret, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}", POSTGRES_DB: margaret}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD","pg_isready","-U","margaret"], interval: 5s, retries: 20}
+  ollama:
+    image: ollama/ollama
+    volumes: [models:/root/.ollama]
+    healthcheck: {test: ["CMD","ollama","list"], interval: 5s, retries: 20}
+  pull:
+    image: ollama/ollama
+    environment: {OLLAMA_HOST: "ollama:11434"}
+    command: ["pull","${LLM_MODEL:-llama3.2:3b}"]
+    depends_on: {ollama: {condition: service_healthy}}
+  api:
+    build: .
+    environment:
+      DATABASE_URL: "postgresql+psycopg://margaret:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/margaret"
+      OLLAMA_BASE_URL: http://ollama:11434
+      LLM_MODEL: "${LLM_MODEL:-llama3.2:3b}"
+      WHISPER_MODEL: "${WHISPER_MODEL:-base.en}"
+      PIPER_MODEL: "${PIPER_MODEL:-/voices/en_US-lessac-medium.onnx}"
+    volumes: [./app:/srv/app, ./migrations:/srv/migrations, voices:/voices, hf:/root/.cache/huggingface]
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app"
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: {db: {condition: service_healthy}, pull: {condition: service_completed_successfully}}
+    healthcheck: {test: ["CMD","python","-c","import urllib.request as u;u.urlopen('http://localhost:8000/health/ready')"], interval: 10s, retries: 20}
+  web:
+    image: node:22-slim
+    working_dir: /web
+    volumes: [./frontend:/web, web_modules:/web/node_modules]
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    environment: {API_URL: "http://api:8000"}
+    ports: ["127.0.0.1:5173:5173"]
+    depends_on: {api: {condition: service_healthy}}
+    healthcheck: {test: ["CMD","node","-e","fetch('http://localhost:5173').catch(()=>process.exit(1))"], interval: 10s, retries: 30}
+volumes: {pg: {}, models: {}, web_modules: {}, voices: {}, hf: {}}
